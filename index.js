@@ -9,62 +9,134 @@ const io = new Server(server);
 
 const PORT = process.env.PORT || 3000;
 
-// Lista de preguntas para la Trivia
-const preguntas = [
-  { p: "¿Cuál es el planeta más grande del sistema solar?", r: "jupiter" },
-  { p: "¿En qué país se encuentra la Torre Eiffel?", r: "francia" },
-  { p: "¿Cuántos lados tiene un hexágono?", r: "6" },
-  { p: "¿Cuál es el océano más grande del mundo?", r: "pacifico" },
-  { p: "¿De qué color es el caballo blanco de Napoleón?", r: "blanco" }
+// 1. LISTA DE CLIENTES Y SU CLAVE DE ACCESO
+// Para dar acceso a un cliente, agrega: "nombreSala": "claveSecreta"
+// Para quitar acceso (si no pagó), borra su línea y guarda en GitHub.
+const licenciasActivas = {
+  demo: '1234',
+  carlos: 'carlos2026',
+  chio: 'chio2026'
+};
+
+// 2. PREGUNTAS DE LA TRIVIA
+const preguntasBase = [
+  { p: '¿Cuál es el planeta más grande del sistema solar?', r: 'jupiter' },
+  { p: '¿En qué país se encuentra la Torre Eiffel?', r: 'francia' },
+  { p: '¿Cuántos lados tiene un hexágono?', r: '6' },
+  { p: '¿Cuál es el océano más grande del mundo?', r: 'pacifico' },
+  { p: '¿Cuántos días tiene un año bisiesto?', r: '366' }
 ];
 
-let indicePregunta = 0;
-let puntuaciones = {};
-let tiktokConnection = null;
+// Estado independiente para cada sala
+const salas = {};
 
-// Función para quitar acentos y pasar a minúsculas (facilita comparar respuestas)
 function limpiarTexto(texto) {
-  return texto
+  return String(texto || '')
     .toLowerCase()
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
     .trim();
 }
 
-// Interfaz web integrada
-app.get('/', (req, res) => {
+function obtenerSala(salaId) {
+  if (!salas[salaId]) {
+    salas[salaId] = {
+      indicePregunta: 0,
+      puntuaciones: {},
+      tiktokConn: null,
+      usuarioActual: ''
+    };
+  }
+  return salas[salaId];
+}
+
+app.get('/sala/:salaId', (req, res) => {
+  const { salaId } = req.params;
+  const { clave } = req.query;
+
+  if (!licenciasActivas[salaId] || licenciasActivas[salaId] !== clave) {
+    return res.status(403).send(`
+      <html>
+        <body style="background:#0f172a;color:#fff;font-family:sans-serif;text-align:center;padding:60px;">
+          <h2>⛔ Acceso denegado o licencia vencida</h2>
+          <p>Verifica tu enlace o clave de acceso con el administrador.</p>
+        </body>
+      </html>
+    `);
+  }
+
   res.send(`
     <!DOCTYPE html>
     <html lang="es">
     <head>
-      <meta charset="UTF-8">
-      <meta name="viewport" content="width=device-width, initial-scale=1.0">
-      <title>Trivia TikTok Live</title>
+      <meta charset="UTF-8" />
+      <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+      <title>Trivia TikTok Live - Sala ${salaId}</title>
+      <script src="/socket.io/socket.io.js"></script>
       <style>
-        body { font-family: system-ui, sans-serif; background: #121212; color: #fff; text-align: center; padding: 20px; }
-        .card { background: #1e1e1e; border-radius: 12px; padding: 20px; max-width: 500px; margin: 20px auto; box-shadow: 0 4px 10px rgba(0,0,0,0.5); }
-        input, button { padding: 10px; border-radius: 8px; border: none; font-size: 16px; margin: 5px; }
-        button { background: #fe2c55; color: white; cursor: pointer; font-weight: bold; }
-        button.sec { background: #25f4ee; color: #000; }
-        #pregunta { font-size: 22px; margin: 20px 0; color: #25f4ee; }
-        #ganador { font-size: 18px; color: #4caf50; min-height: 24px; }
+        body {
+          background: #0f172a;
+          color: #f8fafc;
+          font-family: system-ui, -apple-system, sans-serif;
+          margin: 0;
+          padding: 20px;
+          text-align: center;
+        }
+        .card {
+          max-width: 520px;
+          margin: 16px auto;
+          background: #1e293b;
+          border-radius: 14px;
+          padding: 20px;
+          box-shadow: 0 10px 25px rgba(0,0,0,0.35);
+        }
+        input {
+          width: 70%;
+          padding: 10px 12px;
+          border-radius: 8px;
+          border: none;
+          font-size: 15px;
+          margin-bottom: 10px;
+        }
+        button {
+          padding: 10px 16px;
+          border: none;
+          border-radius: 8px;
+          font-weight: bold;
+          cursor: pointer;
+          font-size: 15px;
+        }
+        .btn-red { background: #ef4444; color: #fff; }
+        .btn-cyan { background: #06b6d4; color: #0f172a; margin-top: 10px; }
+        .pregunta { font-size: 22px; color: #38bdf8; margin: 14px 0; }
+        .estado { margin-top: 8px; font-weight: bold; color: #facc15; }
         ul { list-style: none; padding: 0; text-align: left; }
-        li { background: #2c2c2c; margin: 5px 0; padding: 8px 12px; border-radius: 6px; display: flex; justify-content: space-between; }
+        li {
+          background: #0f172a;
+          margin: 6px 0;
+          padding: 10px 14px;
+          border-radius: 8px;
+          display: flex;
+          justify-content: space-between;
+        }
       </style>
     </head>
     <body>
       <h1>🎮 Trivia TikTok Live</h1>
+      <p style="color:#94a3b8;">Sala: <strong>${salaId}</strong></p>
+
       <div class="card">
-        <input type="text" id="username" placeholder="Tu usuario de TikTok (sin @)">
-        <button onclick="conectar()">Conectar Live</button>
-        <p id="estado" style="color: #aaa;">Desconectado</p>
+        <input id="usuario" type="text" placeholder="Usuario de TikTok (sin @)" />
+        <br />
+        <button class="btn-red" onclick="conectar()">Conectar Live</button>
+        <div id="estado" class="estado">Desconectado</div>
       </div>
 
       <div class="card">
-        <h3>Pregunta actual:</h3>
-        <div id="pregunta">Cargando...</div>
-        <div id="ganador"></div>
-        <button class="sec" onclick="siguiente()">Siguiente Pregunta</button>
+        <div>Pregunta actual:</div>
+        <div id="pregunta" class="pregunta">Cargando...</div>
+        <button class="btn-cyan" onclick="siguientePregunta()">Siguiente Pregunta</button>
+        <div id="acierto" class="estado"></div>
       </div>
 
       <div class="card">
@@ -72,41 +144,43 @@ app.get('/', (req, res) => {
         <ul id="ranking"></ul>
       </div>
 
-      <script src="/socket.io/socket.io.js"></script>
       <script>
-        const socket = io();
-        
+        const socket = io({
+          query: { salaId: "${salaId}", clave: "${clave}" }
+        });
+
         function conectar() {
-          const user = document.getElementById('username').value.trim();
-          if(user) socket.emit('conectarTikTok', user);
+          const user = document.getElementById('usuario').value.trim().replace(/^@/, '');
+          if (!user) return alert('Escribe un usuario de TikTok');
+          socket.emit('conectar_tiktok', user);
         }
 
-        function siguiente() {
-          socket.emit('siguientePregunta');
+        function siguientePregunta() {
+          socket.emit('siguiente_pregunta');
         }
 
-        socket.on('estado', (msg) => {
-          document.getElementById('estado').innerText = msg;
+        socket.on('estado_tiktok', (msg) => {
+          document.getElementById('estado').textContent = msg;
         });
 
-        socket.on('pregunta', (texto) => {
-          document.getElementById('pregunta').innerText = texto;
-          document.getElementById('ganador').innerText = '';
+        socket.on('pregunta', (preg) => {
+          document.getElementById('pregunta').textContent = preg.p;
+          document.getElementById('acierto').textContent = '';
         });
 
-        socket.on('acierto', (data) => {
-          document.getElementById('ganador').innerText = '¡' + data.usuario + ' acertó! (+1 pt)';
+        socket.on('acierto', ({ usuario }) => {
+          document.getElementById('acierto').textContent = '✅ ¡Punto para @' + usuario + '!';
         });
 
-        socket.on('ranking', (puntos) => {
-          const ul = document.getElementById('ranking');
-          ul.innerHTML = '';
-          const ordenados = Object.entries(puntos).sort((a, b) => b[1] - a[1]).slice(0, 10);
-          ordenados.forEach(([user, pts]) => {
+        socket.on('ranking', (puntuaciones) => {
+          const lista = document.getElementById('ranking');
+          lista.innerHTML = '';
+          const orden = Object.entries(puntuaciones).sort((a, b) => b[1] - a[1]);
+          for (const [user, pts] of orden) {
             const li = document.createElement('li');
             li.innerHTML = '<span>@' + user + '</span><strong>' + pts + ' pts</strong>';
-            ul.appendChild(li);
-          });
+            lista.appendChild(li);
+          }
         });
       </script>
     </body>
@@ -114,51 +188,83 @@ app.get('/', (req, res) => {
   `);
 });
 
-// Comunicación en tiempo real
-io.on('connection', (socket) => {
-  socket.emit('pregunta', preguntas[indicePregunta].p);
-  socket.emit('ranking', puntuaciones);
+app.get('/', (req, res) => {
+  res.send(`
+    <html>
+      <body style="background:#0f172a;color:#f8fafc;font-family:sans-serif;text-align:center;padding:50px;">
+        <h2>🎮 Servidor Trivia TikTok Live</h2>
+        <p>Usa tu enlace de sala con clave:</p>
+        <code>/sala/demo?clave=1234</code>
+      </body>
+    </html>
+  `);
+});
 
-  socket.on('siguientePregunta', () => {
-    indicePregunta = (indicePregunta + 1) % preguntas.length;
-    io.emit('pregunta', preguntas[indicePregunta].p);
+io.on('connection', (socket) => {
+  const { salaId, clave } = socket.handshake.query || {};
+
+  if (!salaId || !licenciasActivas[salaId] || licenciasActivas[salaId] !== clave) {
+    socket.disconnect(true);
+    return;
+  }
+
+  socket.join(salaId);
+  const sala = obtenerSala(salaId);
+
+  socket.emit('pregunta', preguntasBase[sala.indicePregunta]);
+  socket.emit('ranking', sala.puntuaciones);
+  socket.emit('estado_tiktok', sala.usuarioActual ? `Conectado a @${sala.usuarioActual}` : 'Desconectado');
+
+  socket.on('siguiente_pregunta', () => {
+    sala.indicePregunta = (sala.indicePregunta + 1) % preguntasBase.length;
+    io.to(salaId).emit('pregunta', preguntasBase[sala.indicePregunta]);
   });
 
-  socket.on('conectarTikTok', (username) => {
-    if (tiktokConnection) {
-      tiktokConnection.disconnect();
+  socket.on('conectar_tiktok', async (username) => {
+    const limpio = String(username || '').trim().replace(/^@/, '');
+    if (!limpio) return;
+
+    if (sala.tiktokConn) {
+      try {
+        await sala.tiktokConn.disconnect();
+      } catch (_) {}
+      sala.tiktokConn = null;
     }
 
-    io.emit('estado', `Conectando a @${username}...`);
-    tiktokConnection = new WebcastPushConnection(username);
+    io.to(salaId).emit('estado_tiktok', `Conectando a @${limpio}...`);
 
-    tiktokConnection.connect().then(state => {
-      io.emit('estado', `✅ Conectado al Live de @${username}`);
-    }).catch(err => {
-      io.emit('estado', `❌ Error: ¿Estás en vivo ahora?`);
-      console.error('Error TikTok:', err);
+    const conn = new WebcastPushConnection(limpio, {
+      enableExtendedGiftInfo: false
     });
 
-    // Escuchar comentarios del chat
-    tiktokConnection.on('chat', (data) => {
-      const comentario = limpiarTexto(data.comment);
-      const respuestaCorrecta = limpiarTexto(preguntas[indicePregunta].r);
+    conn.connect()
+      .then(() => {
+        sala.tiktokConn = conn;
+        sala.usuarioActual = limpio;
+        io.to(salaId).emit('estado_tiktok', `🟢 Conectado a @${limpio}`);
+      })
+      .catch(() => {
+        io.to(salaId).emit('estado_tiktok', '❌ Error: ¿Estás en vivo ahora?');
+      });
 
-      if (comentario.includes(respuestaCorrecta)) {
-        const usuario = data.uniqueId;
-        puntuaciones[usuario] = (puntuaciones[usuario] || 0) + 1;
-        
-        io.emit('acierto', { usuario });
-        io.emit('ranking', puntuaciones);
+    conn.on('chat', (data) => {
+      const comentario = limpiarTexto(data && data.comment);
+      const correcta = limpiarTexto(preguntasBase[sala.indicePregunta].r);
 
-        // Pasar a la siguiente pregunta automáticamente tras 2 segundos
-        indicePregunta = (indicePregunta + 1) % preguntas.length;
+      if (correcta && comentario.includes(correcta)) {
+        const usuario = (data && data.uniqueId) || 'jugador';
+        sala.puntuaciones[usuario] = (sala.puntuaciones[usuario] || 0) + 1;
+
+        io.to(salaId).emit('acierto', { usuario });
+        io.to(salaId).emit('ranking', sala.puntuaciones);
+
+        sala.indicePregunta = (sala.indicePregunta + 1) % preguntasBase.length;
         setTimeout(() => {
-          io.emit('pregunta', preguntas[indicePregunta].p);
+          io.to(salaId).emit('pregunta', preguntasBase[sala.indicePregunta]);
         }, 2000);
       }
     });
-  })
+  });
 });
 
 server.listen(PORT, () => {
